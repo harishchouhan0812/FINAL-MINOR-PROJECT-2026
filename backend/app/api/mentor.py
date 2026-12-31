@@ -4,11 +4,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.ai.provider import PROVIDER_PRESETS, MentorService, mask_api_key
-from app.core.deps import get_current_student
+from app.ai.provider import PERSONA_INSTRUCTIONS, PROVIDER_PRESETS, MentorService, mask_api_key
+from app.core.deps import get_current_student, get_current_user
+from app.core.security import decrypt_secret, encrypt_secret, validate_llm_base_url
 from app.database.session import get_db
-from app.models import GoalTask, MentorMessage, Student, StudentGoal, StudentMentorConfig
+from app.models import GoalTask, MentorMessage, Student, StudentGoal, StudentMentorConfig, User
 from app.schemas import MentorChatRequest
+from app.services.audit import write_audit
 from app.services.dashboard import student_dashboard
 from app.services.insights import refresh_student_insights, serialize_insight
 
@@ -44,7 +46,7 @@ def _get_student_config_dict(db: Session, student_id: int) -> dict | None:
         "provider": cfg.provider,
         "base_url": cfg.base_url,
         "model_name": cfg.model_name,
-        "api_key": cfg.api_key or "",
+        "api_key": decrypt_secret(cfg.api_key),
         "persona": cfg.persona,
     }
 
@@ -102,14 +104,17 @@ def status(student: Student = Depends(get_current_student), db: Session = Depend
 @router.get("/config")
 def get_config(student: Student = Depends(get_current_student), db: Session = Depends(get_db)):
     cfg = db.query(StudentMentorConfig).filter(StudentMentorConfig.student_id == student.id).one_or_none()
+    decrypted_key = decrypt_secret(cfg.api_key) if cfg else ""
+    cfg_dict = _get_student_config_dict(db, student.id)
     return {
         "provider": cfg.provider if cfg else "local",
         "base_url": cfg.base_url if cfg else "",
         "model_name": cfg.model_name if cfg else "studentos-context-v2",
-        "has_api_key": bool(cfg and cfg.api_key),
-        "masked_api_key": mask_api_key(cfg.api_key) if cfg else "",
+        "has_api_key": bool(decrypted_key),
+        "masked_api_key": mask_api_key(decrypted_key),
         "persona": cfg.persona if cfg else "career_strategist",
         "presets": PROVIDER_PRESETS,
+        "status": mentor.status(cfg_dict),
     }
 
 
@@ -117,15 +122,25 @@ def get_config(student: Student = Depends(get_current_student), db: Session = De
 def update_config(
     payload: MentorConfigUpdate,
     student: Student = Depends(get_current_student),
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     if payload.provider not in PROVIDER_PRESETS:
         raise HTTPException(status_code=400, detail="Unsupported mentor provider")
+    if payload.persona not in PERSONA_INSTRUCTIONS:
+        raise HTTPException(status_code=400, detail=f"Unsupported persona. Choose: {', '.join(sorted(PERSONA_INSTRUCTIONS))}")
 
     cfg = db.query(StudentMentorConfig).filter(StudentMentorConfig.student_id == student.id).one_or_none()
     preset = PROVIDER_PRESETS[payload.provider]
     resolved_base = (payload.base_url or preset["base_url"]).strip()
     resolved_model = (payload.model_name or preset["default_model"]).strip()
+
+    if payload.provider != "local" and resolved_base:
+        ok_url, err_msg = validate_llm_base_url(resolved_base)
+        if not ok_url:
+            raise HTTPException(status_code=400, detail=err_msg)
+
+    encrypted_key = encrypt_secret(payload.api_key) if payload.api_key and payload.api_key.strip() else None
 
     if cfg is None:
         cfg = StudentMentorConfig(
@@ -133,7 +148,7 @@ def update_config(
             provider=payload.provider,
             base_url=resolved_base,
             model_name=resolved_model,
-            api_key=payload.api_key.strip() if payload.api_key else None,
+            api_key=encrypted_key if payload.provider != "local" else None,
             persona=payload.persona,
         )
         db.add(cfg)
@@ -142,32 +157,40 @@ def update_config(
         cfg.base_url = resolved_base
         cfg.model_name = resolved_model
         cfg.persona = payload.persona
-        # Only overwrite existing key if a non-empty value was explicitly provided
-        if payload.api_key is not None and payload.api_key.strip():
-            cfg.api_key = payload.api_key.strip()
+        if payload.provider == "local":
+            cfg.api_key = None
+        elif encrypted_key:
+            cfg.api_key = encrypted_key
 
+    write_audit(db, user.id, "update_mentor_config", "mentor_config", f"provider={payload.provider}, persona={payload.persona}, key_updated={bool(encrypted_key)}")
     db.commit()
     db.refresh(cfg)
+    decrypted_key = decrypt_secret(cfg.api_key)
     return {
         "saved": True,
         "provider": cfg.provider,
         "base_url": cfg.base_url,
         "model_name": cfg.model_name,
-        "has_api_key": bool(cfg.api_key),
-        "masked_api_key": mask_api_key(cfg.api_key),
+        "has_api_key": bool(decrypted_key),
+        "masked_api_key": mask_api_key(decrypted_key),
         "persona": cfg.persona,
         "status": mentor.status(_get_student_config_dict(db, student.id)),
     }
 
 
 @router.delete("/config")
-def clear_config(student: Student = Depends(get_current_student), db: Session = Depends(get_db)):
+def clear_config(
+    student: Student = Depends(get_current_student),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     cfg = db.query(StudentMentorConfig).filter(StudentMentorConfig.student_id == student.id).one_or_none()
     if cfg is not None:
         cfg.provider = "local"
         cfg.api_key = None
         cfg.base_url = ""
         cfg.model_name = "studentos-context-v2"
+        write_audit(db, user.id, "clear_mentor_config", "mentor_config", "Cleared saved LLM API key")
         db.commit()
     return {"cleared": True, "status": mentor.status(None)}
 
@@ -181,8 +204,12 @@ def test_config(
     cfg = db.query(StudentMentorConfig).filter(StudentMentorConfig.student_id == student.id).one_or_none()
     preset = PROVIDER_PRESETS.get(payload.provider, PROVIDER_PRESETS["custom"])
     base_url = (payload.base_url or preset["base_url"]).strip()
+    if base_url:
+        ok_url, err_msg = validate_llm_base_url(base_url)
+        if not ok_url:
+            return {"ok": False, "latency_ms": 0, "message": err_msg}
     model_name = (payload.model_name or preset["default_model"]).strip()
-    api_key = (payload.api_key or "").strip() or (cfg.api_key if cfg else "") or ""
+    api_key = (payload.api_key or "").strip() or (decrypt_secret(cfg.api_key) if cfg else "")
     return mentor.test_connection(api_key=api_key, base_url=base_url, model_name=model_name)
 
 

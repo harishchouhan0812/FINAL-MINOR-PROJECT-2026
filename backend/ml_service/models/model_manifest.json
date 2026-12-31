@@ -1,0 +1,216 @@
+{
+  "trained_at": "2026-12-31T12:35:44.487429+00:00",
+  "dataset_size": 500,
+  "train_size": 400,
+  "test_size": 100,
+  "at_risk_count": 95,
+  "at_risk_rate": 0.19,
+  "leakage_audit": "PASS \u2014 Current-session marks, min/max, failing counts, and threshold flags are strictly excluded from EARLY_WARNING_FEATURES.",
+  "features": [
+    "semester",
+    "department_id",
+    "attendance_percentage",
+    "total_classes",
+    "classes_missed",
+    "activity_count",
+    "completed_goals",
+    "active_goals",
+    "goal_completion_rate",
+    "total_points",
+    "engagement_index",
+    "prev_session_percentage",
+    "has_prev_session"
+  ],
+  "risk_classifier": {
+    "selected_model": "Random Forest",
+    "comparison": [
+      {
+        "model": "Random Forest",
+        "accuracy": 0.96,
+        "precision": 0.8947,
+        "recall": 0.8947,
+        "f1_score": 0.8947,
+        "roc_auc": 0.9701,
+        "cv_f1_mean": 0.8487,
+        "cv_f1_std": 0.0568
+      },
+      {
+        "model": "Gradient Boosting",
+        "accuracy": 0.95,
+        "precision": 0.8889,
+        "recall": 0.8421,
+        "f1_score": 0.8649,
+        "roc_auc": 0.9786,
+        "cv_f1_mean": 0.8448,
+        "cv_f1_std": 0.0724
+      },
+      {
+        "model": "Logistic Regression",
+        "accuracy": 0.83,
+        "precision": 0.5312,
+        "recall": 0.8947,
+        "f1_score": 0.6667,
+        "roc_auc": 0.9292,
+        "cv_f1_mean": 0.705,
+        "cv_f1_std": 0.0331
+      }
+    ],
+    "top_features": [
+      {
+        "feature": "prev_session_percentage",
+        "importance": 0.2921
+      },
+      {
+        "feature": "classes_missed",
+        "importance": 0.1279
+      },
+      {
+        "feature": "total_points",
+        "importance": 0.106
+      },
+      {
+        "feature": "engagement_index",
+        "importance": 0.1033
+      },
+      {
+        "feature": "attendance_percentage",
+        "importance": 0.1022
+      },
+      {
+        "feature": "activity_count",
+        "importance": 0.0907
+      },
+      {
+        "feature": "semester",
+        "importance": 0.0864
+      },
+      {
+        "feature": "total_classes",
+        "importance": 0.0617
+      }
+    ],
+    "selection_criterion": "Highest 5-fold stratified CV F1-score",
+    "rationale": "Logistic Regression provides calibrated linear interpretability; Random Forest & Gradient Boosting capture non-linear attendance/engagement interactions."
+  },
+  "score_predictor": {
+    "selected_model": "Random Forest Regressor",
+    "comparison": [
+      {
+        "model": "Random Forest Regressor",
+        "mae": 2.956,
+        "rmse": 4.36,
+        "r2": 0.8785,
+        "cv_mae_mean": 3.636,
+        "cv_mae_std": 0.228
+      },
+      {
+        "model": "Gradient Boosting Regressor",
+        "mae": 3.235,
+        "rmse": 4.559,
+        "r2": 0.8671,
+        "cv_mae_mean": 3.993,
+        "cv_mae_std": 0.243
+      },
+      {
+        "model": "Ridge Regression",
+        "mae": 4.789,
+        "rmse": 7.005,
+        "r2": 0.6862,
+        "cv_mae_mean": 5.276,
+        "cv_mae_std": 0.528
+      }
+    ],
+    "top_features": [
+      {
+        "feature": "prev_session_percentage",
+        "importance": 0.7043
+      },
+      {
+        "feature": "semester",
+        "importance": 0.0902
+      },
+      {
+        "feature": "attendance_percentage",
+        "importance": 0.0888
+      },
+      {
+        "feature": "classes_missed",
+        "importance": 0.0552
+      },
+      {
+        "feature": "engagement_index",
+        "importance": 0.0152
+      },
+      {
+        "feature": "total_points",
+        "importance": 0.0144
+      },
+      {
+        "feature": "activity_count",
+        "importance": 0.0141
+      },
+      {
+        "feature": "total_classes",
+        "importance": 0.0125
+      }
+    ],
+    "selection_criterion": "Lowest 5-fold CV MAE (percentage points)"
+  },
+  "clustering": {
+    "algorithm": "KMeans (k=4)",
+    "features": [
+      "overall_percentage",
+      "attendance_percentage",
+      "performance_std",
+      "engagement_index"
+    ],
+    "silhouette_score": 0.27,
+    "profiles": [
+      {
+        "cluster_id": 0,
+        "label": "Developing / Inconsistent",
+        "description": "Moderate results with room to stabilize attendance or assessment consistency.",
+        "student_count": 95,
+        "avg_score": 68.0,
+        "avg_attendance": 77.6,
+        "avg_std": 0.2,
+        "avg_engagement": 0.198
+      },
+      {
+        "cluster_id": 1,
+        "label": "Priority Support Cohort",
+        "description": "Lower scores or attendance signals. Benefits from proactive advising and structured plans.",
+        "student_count": 145,
+        "avg_score": 62.0,
+        "avg_attendance": 66.0,
+        "avg_std": 4.6,
+        "avg_engagement": 0.208
+      },
+      {
+        "cluster_id": 2,
+        "label": "High-Achieving & Consistent",
+        "description": "Strong scores and reliable study/attendance habits. Ready for stretch projects.",
+        "student_count": 141,
+        "avg_score": 83.2,
+        "avg_attendance": 79.1,
+        "avg_std": 3.1,
+        "avg_engagement": 0.39
+      },
+      {
+        "cluster_id": 3,
+        "label": "Steady Performers",
+        "description": "Solid academic standing. Small topic drills can push scores into the top band.",
+        "student_count": 119,
+        "avg_score": 68.3,
+        "avg_attendance": 87.8,
+        "avg_std": 4.6,
+        "avg_engagement": 0.173
+      }
+    ]
+  },
+  "limitations": [
+    "Models are trained on synthetic/demo institutional data and must be retrained on real historical cohorts before high-stakes use.",
+    "Predictions represent probabilistic risk indicators, NOT guaranteed academic outcomes.",
+    "Students with zero recorded assessments are excluded from prediction and labeled 'insufficient_data'."
+  ]
+}

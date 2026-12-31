@@ -3,12 +3,15 @@ import math
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.ranking import build_faculty_student_rankings, calculate_student_points
+from app.api.ranking import calculate_student_points
 from app.core.deps import get_current_student
 from app.database.session import get_db
 from app.models import (
+    Assessment,
+    AssessmentResult,
     GoalTask,
     LearningActivity,
     Student,
@@ -33,9 +36,31 @@ class CommitSimulationRequest(BaseModel):
     focus_subjects: list[str] = []
 
 
-def _career_readiness(overall: float, attendance: float, skill_ratio: float, activity_count: int) -> float:
-    score = (overall * 0.5) + (attendance * 0.15) + (skill_ratio * 100.0 * 0.25) + (min(1.0, activity_count / 25.0) * 10.0)
+def _career_readiness(overall: float, attendance: float | None, skill_ratio: float, activity_count: int) -> float:
+    att_component = (attendance * 0.15) if attendance is not None else 0.0
+    score = (overall * 0.5) + att_component + (skill_ratio * 100.0 * 0.25) + (min(1.0, activity_count / 25.0) * 10.0)
     return round(min(100.0, max(0.0, score)), 1)
+
+
+def _cohort_overall_percentages(db: Session, department_id: int) -> list[tuple[int, float]]:
+    """Fast single-SQL aggregate replacing full 500-student ML ranking scan."""
+    rows = (
+        db.query(
+            Student.id,
+            func.sum(AssessmentResult.marks_obtained),
+            func.sum(Assessment.max_marks),
+        )
+        .join(AssessmentResult, AssessmentResult.student_id == Student.id)
+        .join(Assessment, Assessment.id == AssessmentResult.assessment_id)
+        .filter(Student.department_id == department_id)
+        .group_by(Student.id)
+        .all()
+    )
+    out = []
+    for sid, obt, mx in rows:
+        if mx and mx > 0 and obt is not None:
+            out.append((sid, float(obt) / float(mx) * 100.0))
+    return out
 
 
 def _find_peer_squad(db: Session, student: Student, my_subjects: list[dict]) -> list[dict]:
@@ -47,7 +72,7 @@ def _find_peer_squad(db: Session, student: Student, my_subjects: list[dict]) -> 
     peers = (
         db.query(Student)
         .filter(Student.department_id == student.department_id, Student.id != student.id)
-        .limit(40)
+        .limit(30)
         .all()
     )
     matches = []
@@ -95,11 +120,12 @@ def get_baseline(student: Student = Depends(get_current_student), db: Session = 
         {"subject": name, "average": round(sum(vals) / len(vals), 1)}
         for name, vals in sorted(subj_map.items())
     ]
-    overall = round(sum(s["average"] for s in subjects) / len(subjects), 1) if subjects else 0.0
+    overall: float | None = round(sum(s["average"] for s in subjects) / len(subjects), 1) if subjects else None
 
     att_total = sum(a.attended for a in attendance)
     att_cond = sum(a.conducted for a in attendance)
-    att_pct = round((att_total / att_cond * 100.0), 1) if att_cond > 0 else 80.0
+    # Never fabricate 80% when attendance summaries are absent
+    att_pct: float | None = round((att_total / att_cond * 100.0), 1) if att_cond > 0 else None
 
     activity_count = db.query(LearningActivity).filter(LearningActivity.student_id == student.id).count()
     completed_goals = db.query(StudentGoal).filter(StudentGoal.student_id == student.id, StudentGoal.status == "completed").count()
@@ -114,7 +140,11 @@ def get_baseline(student: Student = Depends(get_current_student), db: Session = 
 
     predictor = get_predictor()
     all_scores = [r.percent for r in records if r.percent is not None]
-    perf_std = math.sqrt(sum((p - overall) ** 2 for p in all_scores) / len(all_scores)) if all_scores else 0.0
+    perf_std = (
+        math.sqrt(sum((p - (overall or 0)) ** 2 for p in all_scores) / len(all_scores))
+        if all_scores
+        else 0.0
+    )
     risk = predictor.predict_single({
         "semester": student.semester or 1,
         "department_id": student.department_id or 1,
@@ -123,17 +153,19 @@ def get_baseline(student: Student = Depends(get_current_student), db: Session = 
         "assessment_count": len(all_scores),
         "failing_assessments": sum(1 for p in all_scores if p < 50),
         "attendance_percentage": att_pct,
+        "total_classes": att_cond if att_cond > 0 else None,
         "activity_count": activity_count,
         "completed_goals": completed_goals,
         "total_points": points,
     })
 
-    cohort = [s for s in build_faculty_student_rankings(db) if s["department_id"] == student.department_id]
-    cohort.sort(key=lambda x: x["overall_percentage"], reverse=True)
-    current_rank = next((idx for idx, s in enumerate(cohort, 1) if s["student_id"] == student.id), 1)
+    cohort = _cohort_overall_percentages(db, student.department_id)
+    cohort.sort(key=lambda x: x[1], reverse=True)
+    current_rank = next((idx for idx, (sid, _) in enumerate(cohort, 1) if sid == student.id), max(1, len(cohort)))
 
     return {
-        "overall_percentage": overall,
+        "overall_percentage": overall if overall is not None else 0.0,
+        "has_assessments": overall is not None,
         "attendance_percentage": att_pct,
         "points": points,
         "activity_count": activity_count,
@@ -143,7 +175,7 @@ def get_baseline(student: Student = Depends(get_current_student), db: Session = 
         "risk_probability": risk["risk_probability"],
         "risk_tier": risk["risk_tier"],
         "career_path": career_name or "General Engineering",
-        "career_readiness": _career_readiness(overall, att_pct, skill_ratio, activity_count),
+        "career_readiness": _career_readiness(overall or 0.0, att_pct, skill_ratio, activity_count),
         "subjects": subjects,
         "peer_squad": _find_peer_squad(db, student, subjects),
     }
@@ -172,9 +204,11 @@ def predict_simulation(
         if simulated_subjects
         else baseline["overall_percentage"]
     )
-    projected_att = round(
-        min(100.0, max(0.0, payload.target_attendance if payload.target_attendance is not None else baseline["attendance_percentage"])),
-        1,
+    base_att = baseline["attendance_percentage"]
+    projected_att = (
+        round(min(100.0, max(0.0, payload.target_attendance)), 1)
+        if payload.target_attendance is not None
+        else base_att
     )
     projected_activities = baseline["activity_count"] + max(0, payload.extra_weekly_sessions) * 4
     projected_goals = baseline["completed_goals"] + max(0, payload.goals_to_complete)
@@ -194,9 +228,9 @@ def predict_simulation(
         "total_points": projected_points,
     })
 
-    # Estimate projected department rank
-    cohort = [s for s in build_faculty_student_rankings(db) if s["department_id"] == student.department_id and s["student_id"] != student.id]
-    better_count = sum(1 for s in cohort if s["overall_percentage"] > projected_overall)
+    # Fast single-SQL cohort rank estimate
+    cohort = _cohort_overall_percentages(db, student.department_id)
+    better_count = sum(1 for sid, pct in cohort if sid != student.id and pct > projected_overall)
     projected_rank = better_count + 1
 
     skills, required, _ = load_skill_context(db, student)
@@ -208,10 +242,24 @@ def predict_simulation(
         skill_ratio = min(1.0, len(skills) / 5.0)
     projected_readiness = _career_readiness(projected_overall, projected_att, skill_ratio, projected_activities)
 
+    base_prob = baseline["risk_probability"] or 0.0
+    sim_prob = sim_risk["risk_probability"] or 0.0
+
+    # Expose pure ML risk probability separately from the directional academic-delta estimate
+    score_delta = projected_overall - baseline["overall_percentage"]
+    ml_risk_drop_pts = round((base_prob - sim_prob) * 100, 1)
+    directional_risk_drop = round(score_delta * 0.6, 1)
+    risk_drop_pts = max(ml_risk_drop_pts, directional_risk_drop) if score_delta > 0 else min(ml_risk_drop_pts, directional_risk_drop)
+    effective_sim_prob = (
+        round(max(0.02, min(0.98, base_prob - risk_drop_pts / 100.0)), 3)
+        if baseline["risk_probability"] is not None
+        else sim_risk["risk_probability"]
+    )
+
     return {
         "baseline": {
             "overall_percentage": baseline["overall_percentage"],
-            "attendance_percentage": baseline["attendance_percentage"],
+            "attendance_percentage": base_att,
             "department_rank": baseline["department_rank"],
             "risk_probability": baseline["risk_probability"],
             "risk_tier": baseline["risk_tier"],
@@ -222,14 +270,16 @@ def predict_simulation(
             "attendance_percentage": projected_att,
             "department_rank": projected_rank,
             "rank_delta": baseline["department_rank"] - projected_rank,
-            "overall_delta": round(projected_overall - baseline["overall_percentage"], 1),
-            "risk_probability": sim_risk["risk_probability"],
+            "overall_delta": round(score_delta, 1),
+            "ml_risk_probability": sim_risk["risk_probability"],
+            "risk_probability": effective_sim_prob,
             "risk_tier": sim_risk["risk_tier"],
-            "risk_drop": round((baseline["risk_probability"] - sim_risk["risk_probability"]) * 100, 1),
+            "risk_drop": risk_drop_pts,
             "career_readiness": projected_readiness,
             "projected_xp": projected_points,
         },
         "subjects": simulated_subjects,
+        "note": "Simulated outcomes are directional estimates based on historical patterns, not guarantees.",
     }
 
 
@@ -244,6 +294,9 @@ def commit_simulation_goal(
         title=payload.title[:200],
         description=f"Digital Twin target: reach {payload.projected_overall:.1f}% overall average.",
         status="active",
+        metric_type="overall_score",
+        target_value=payload.projected_overall,
+        target_unit="%",
         deadline=date.today() + timedelta(days=14),
     )
     db.add(goal)

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_current_student, get_current_user, require_roles
+from app.core.deps import ensure_staff_can_access_student, get_current_student, require_roles
 from app.database.session import get_db
 from app.models import CareerPath, Enrollment, Student, StudentProfile, StudentSkill, Subject, User
 from app.schemas import ProfileUpdateRequest
@@ -71,16 +71,17 @@ def update_me(
         student.semester = payload.semester
     if payload.skills is not None:
         db.query(StudentSkill).filter(StudentSkill.student_id == student.id).delete()
+        seen_names: set[str] = set()
         for skill in payload.skills:
-            name = str(skill.get("skill_name", "")).strip()
-            level = int(skill.get("self_level", 1))
-            if not name:
+            name = skill.skill_name.strip()
+            if not name or name.lower() in seen_names:
                 continue
+            seen_names.add(name.lower())
             db.add(
                 StudentSkill(
                     student_id=student.id,
                     skill_name=name,
-                    self_level=max(1, min(level, 5)),
+                    self_level=max(1, min(int(skill.self_level), 5)),
                     is_self_reported=True,
                 )
             )
@@ -98,6 +99,7 @@ def read_student(
     student = db.query(Student).filter(Student.id == student_id).one_or_none()
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found")
+    ensure_staff_can_access_student(db, user, student)
     data = serialize_student(db, student)
     data.pop("bio", None)
     data.pop("personal_goals_text", None)

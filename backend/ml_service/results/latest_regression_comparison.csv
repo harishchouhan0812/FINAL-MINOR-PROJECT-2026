@@ -1,0 +1,4 @@
+model,mae,rmse,r2,cv_mae_mean,cv_mae_std
+Ridge Regression,4.789,7.005,0.6862,5.276,0.528
+Random Forest Regressor,2.956,4.36,0.8785,3.636,0.228
+Gradient Boosting Regressor,3.235,4.559,0.8671,3.993,0.243

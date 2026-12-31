@@ -58,6 +58,18 @@ export default function UserManagement() {
     }
   };
 
+  const handleApproval = async (userId, status) => {
+    setError("");
+    setNotice("");
+    try {
+      await api.patch(`/admin/users/${userId}/approval`, { status });
+      setNotice(`Account marked as ${status}.`);
+      fetchUsers();
+    } catch (err) {
+      setError(err.response?.data?.detail || "Failed to update approval status");
+    }
+  };
+
   const filteredUsers = users.filter(
     (user) =>
       (user.full_name || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -160,7 +172,16 @@ export default function UserManagement() {
                     )}
                   </td>
                   <td className="px-5 py-3.5">
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      {user.approval_status !== "approved" && (
+                        <button
+                          type="button"
+                          onClick={() => handleApproval(user.id, "approved")}
+                          className="rounded-lg border border-teal-500/30 bg-teal-500/10 px-3 py-1 text-xs font-semibold text-teal-700 dark:text-teal-300"
+                        >
+                          Approve
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

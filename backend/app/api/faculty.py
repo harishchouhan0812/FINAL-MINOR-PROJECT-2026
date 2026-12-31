@@ -5,10 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.ranking import build_faculty_student_rankings
-from app.core.deps import require_roles
+from app.api.ranking import build_faculty_student_rankings, invalidate_ranking_cache
+from app.core.deps import (
+    ensure_staff_can_access_student,
+    get_authorized_student_ids,
+    require_roles,
+)
 from app.database.session import get_db
 from app.models import (
+    Assessment,
+    AssessmentResult,
     DiagnosticAttempt,
     FacultyIntervention,
     Student,
@@ -68,28 +74,7 @@ class InterventionUpdate(BaseModel):
     action_plan: str | None = None
 
 
-@router.get("/student-rankings")
-def get_student_rankings(
-    db: Session = Depends(get_db),
-    user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
-):
-    """Get all students with ML risk predictions and rankings for the faculty dashboard."""
-    return build_faculty_student_rankings(db)
-
-
-@router.get("/playbooks")
-def get_playbooks(
-    user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
-):
-    return INTERVENTION_PLAYBOOKS
-
-
-@router.get("/overview")
-def faculty_overview(
-    db: Session = Depends(get_db),
-    user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
-):
-    students = build_faculty_student_rankings(db)
+def compute_scoped_overview(db: Session, students: list[dict]) -> dict:
     total = len(students)
     predictor = get_predictor()
 
@@ -97,6 +82,8 @@ def faculty_overview(
         return {
             "kpis": {
                 "total_students": 0,
+                "assessed_students": 0,
+                "insufficient_data_count": 0,
                 "avg_performance": 0.0,
                 "avg_attendance": 0.0,
                 "pass_rate": 0,
@@ -108,12 +95,15 @@ def faculty_overview(
                 "low_count": 0,
             },
             "risk_distribution": [],
+            "performance_distribution": [],
+            "attendance_distribution": [],
+            "subject_averages": [],
             "department_breakdown": [],
             "semester_breakdown": [],
             "ml_engine": {
                 "method": "ml" if predictor.model else "rule-based",
                 "model_name": predictor.metadata.get("model_name", "Heuristic Risk Engine"),
-                "f1_score": predictor.metadata.get("f1_score", 0.0),
+                "f1_score": round(predictor.metadata.get("f1_score", 0.0), 3),
                 "features_count": len(predictor.feature_names or []),
             },
             "intervention_efficacy": {
@@ -125,15 +115,72 @@ def faculty_overview(
             },
         }
 
-    avg_perf = round(sum(s["overall_percentage"] for s in students) / total, 1)
-    avg_att = round(sum(s["attendance_percentage"] for s in students) / total, 1)
-    top_performers = sum(1 for s in students if s["overall_percentage"] >= 85)
-    at_risk_count = sum(1 for s in students if s["at_risk"])
-    pass_rate = round(((total - at_risk_count) / total) * 100)
+    assessed = [s for s in students if s["overall_percentage"] is not None]
+    with_att = [s for s in students if s["attendance_percentage"] is not None]
+    insufficient_cnt = total - len(assessed)
+
+    avg_perf = round(sum(s["overall_percentage"] for s in assessed) / len(assessed), 1) if assessed else 0.0
+    avg_att = round(sum(s["attendance_percentage"] for s in with_att) / len(with_att), 1) if with_att else 0.0
+    top_performers = sum(1 for s in assessed if s["overall_percentage"] >= 85)
+    at_risk_count = sum(1 for s in assessed if s["at_risk"])
+    pass_rate = round(((len(assessed) - at_risk_count) / len(assessed)) * 100) if assessed else 0
 
     tier_counts = defaultdict(int)
     for s in students:
         tier_counts[s["risk_tier"]] += 1
+
+    # Performance distribution histogram
+    perf_bins = {"0-44%": 0, "45-59%": 0, "60-74%": 0, "75-84%": 0, "85-100%": 0}
+    for s in assessed:
+        p = s["overall_percentage"]
+        if p < 45:
+            perf_bins["0-44%"] += 1
+        elif p < 60:
+            perf_bins["45-59%"] += 1
+        elif p < 75:
+            perf_bins["60-74%"] += 1
+        elif p < 85:
+            perf_bins["75-84%"] += 1
+        else:
+            perf_bins["85-100%"] += 1
+
+    # Attendance distribution histogram
+    att_bins = {"<65%": 0, "65-74%": 0, "75-84%": 0, "85-100%": 0}
+    for s in with_att:
+        a = s["attendance_percentage"]
+        if a < 65:
+            att_bins["<65%"] += 1
+        elif a < 75:
+            att_bins["65-74%"] += 1
+        elif a < 85:
+            att_bins["75-84%"] += 1
+        else:
+            att_bins["85-100%"] += 1
+
+    # Subject-wise averages across authorized students
+    stu_ids = [s["student_id"] for s in students]
+    subj_rows = (
+        db.query(Subject.name, Subject.code, AssessmentResult.marks_obtained, Assessment.max_marks)
+        .join(Assessment, Assessment.subject_id == Subject.id)
+        .join(AssessmentResult, AssessmentResult.assessment_id == Assessment.id)
+        .filter(AssessmentResult.student_id.in_(stu_ids))
+        .all()
+    )
+    subj_totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    for sname, scode, obt, mx in subj_rows:
+        if mx and mx > 0 and obt is not None and 0 <= obt <= mx:
+            key = f"{scode} · {sname}" if scode else sname
+            subj_totals[key][0] += float(obt)
+            subj_totals[key][1] += float(mx)
+            subj_totals[key][2] += 1.0
+    subject_averages = sorted(
+        [
+            {"subject": k.split(" · ")[-1][:22], "code": k.split(" · ")[0], "average": round(v[0] / v[1] * 100.0, 1), "count": int(v[2])}
+            for k, v in subj_totals.items()
+            if v[1] > 0
+        ],
+        key=lambda x: x["average"],
+    )
 
     dept_groups: dict[str, list[dict]] = defaultdict(list)
     sem_groups: dict[int, list[dict]] = defaultdict(list)
@@ -143,29 +190,31 @@ def faculty_overview(
 
     department_breakdown = []
     for dept_name, group in sorted(dept_groups.items()):
-        n = len(group)
+        g_ass = [x for x in group if x["overall_percentage"] is not None]
+        g_att = [x for x in group if x["attendance_percentage"] is not None]
         department_breakdown.append({
             "department": dept_name,
-            "students": n,
-            "avg_performance": round(sum(x["overall_percentage"] for x in group) / n, 1),
-            "avg_attendance": round(sum(x["attendance_percentage"] for x in group) / n, 1),
-            "at_risk_count": sum(1 for x in group if x["at_risk"]),
+            "students": len(group),
+            "avg_performance": round(sum(x["overall_percentage"] for x in g_ass) / len(g_ass), 1) if g_ass else 0.0,
+            "avg_attendance": round(sum(x["attendance_percentage"] for x in g_att) / len(g_att), 1) if g_att else 0.0,
+            "at_risk_count": sum(1 for x in g_ass if x["at_risk"]),
         })
 
     semester_breakdown = []
     for sem, group in sorted(sem_groups.items()):
-        n = len(group)
+        g_ass = [x for x in group if x["overall_percentage"] is not None]
+        g_att = [x for x in group if x["attendance_percentage"] is not None]
         semester_breakdown.append({
             "semester": f"Sem {sem}",
-            "students": n,
-            "avg_performance": round(sum(x["overall_percentage"] for x in group) / n, 1),
-            "avg_attendance": round(sum(x["attendance_percentage"] for x in group) / n, 1),
-            "at_risk_count": sum(1 for x in group if x["at_risk"]),
+            "students": len(group),
+            "avg_performance": round(sum(x["overall_percentage"] for x in g_ass) / len(g_ass), 1) if g_ass else 0.0,
+            "avg_attendance": round(sum(x["attendance_percentage"] for x in g_att) / len(g_att), 1) if g_att else 0.0,
+            "at_risk_count": sum(1 for x in g_ass if x["at_risk"]),
         })
 
-    # Intervention Efficacy Calculation
-    student_perf_map = {s["student_id"]: s["overall_percentage"] for s in students}
-    ivs = db.query(FacultyIntervention).all()
+    # Intervention efficacy scoped to authorized students
+    student_perf_map = {s["student_id"]: s["overall_percentage"] for s in students if s["overall_percentage"] is not None}
+    ivs = db.query(FacultyIntervention).filter(FacultyIntervention.student_id.in_(stu_ids)).all()
     deltas = []
     improved = 0
     for iv in ivs:
@@ -178,6 +227,8 @@ def faculty_overview(
     return {
         "kpis": {
             "total_students": total,
+            "assessed_students": len(assessed),
+            "insufficient_data_count": insufficient_cnt,
             "avg_performance": avg_perf,
             "avg_attendance": avg_att,
             "pass_rate": pass_rate,
@@ -193,13 +244,18 @@ def faculty_overview(
             {"tier": "High Risk", "count": tier_counts["high"], "color": "#f97316"},
             {"tier": "Moderate", "count": tier_counts["moderate"], "color": "#f59e0b"},
             {"tier": "Healthy", "count": tier_counts["low"], "color": "#10b981"},
+            {"tier": "No Data", "count": tier_counts["insufficient_data"], "color": "#64748b"},
         ],
+        "performance_distribution": [{"range": k, "count": v} for k, v in perf_bins.items()],
+        "attendance_distribution": [{"range": k, "count": v} for k, v in att_bins.items()],
+        "subject_averages": subject_averages,
         "department_breakdown": department_breakdown,
         "semester_breakdown": semester_breakdown,
         "ml_engine": {
             "method": "ml" if predictor.model else "rule-based",
             "model_name": predictor.metadata.get("model_name", "Heuristic Risk Engine"),
             "f1_score": round(predictor.metadata.get("f1_score", 0.0), 3),
+            "roc_auc": round(predictor.metadata.get("roc_auc", 0.0), 3),
             "features_count": len(predictor.feature_names or []),
         },
         "intervention_efficacy": {
@@ -212,19 +268,47 @@ def faculty_overview(
     }
 
 
+@router.get("/student-rankings")
+def get_student_rankings(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
+):
+    allowed_ids = get_authorized_student_ids(db, user)
+    return build_faculty_student_rankings(db, allowed_student_ids=allowed_ids)
+
+
+@router.get("/playbooks")
+def get_playbooks(
+    user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
+):
+    return INTERVENTION_PLAYBOOKS
+
+
+@router.get("/overview")
+def faculty_overview(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
+):
+    allowed_ids = get_authorized_student_ids(db, user)
+    students = build_faculty_student_rankings(db, allowed_student_ids=allowed_ids)
+    return compute_scoped_overview(db, students)
+
+
 @router.get("/students/{student_id}/telemetry")
 def student_telemetry(
     student_id: int,
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
 ):
-    """Privacy-safe Student 360 view for faculty (excludes private reflections and AI chat)."""
+    """Privacy-safe Student 360 view scoped strictly to authorized faculty."""
     student = db.query(Student).filter(Student.id == student_id).one_or_none()
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found")
+    ensure_staff_can_access_student(db, user, student)
 
-    all_rankings = build_faculty_student_rankings(db)
-    summary = next((s for s in all_rankings if s["student_id"] == student_id), None)
+    # Single-student ranking lookup instead of scanning all 500 students
+    summary_list = build_faculty_student_rankings(db, allowed_student_ids={student_id})
+    summary = summary_list[0] if summary_list else None
 
     assessments = load_assessment_records(db, student.id)
     topics = load_topic_records(db, student.id)
@@ -277,8 +361,19 @@ def student_telemetry(
         .all()
     )
 
+    predictor = get_predictor()
+    local_contributions = predictor.explain_contributions({
+        "overall_percentage": summary.get("overall_percentage") if summary else None,
+        "prev_session_percentage": summary.get("prev_session_percentage") if summary else None,
+        "attendance_percentage": summary.get("attendance_percentage") if summary else None,
+        "classes_missed": sum(max(0, a.conducted - a.attended) for a in attendance) if attendance else None,
+        "activity_count": summary.get("activities_count", 0) if summary else 0,
+        "total_points": summary.get("total_points", 0) if summary else 0,
+    })
+
     return {
         "summary": summary,
+        "local_contributions": local_contributions,
         "subjects": subject_breakdown,
         "weakest_topics": topic_breakdown,
         "attendance": attendance_breakdown,
@@ -315,12 +410,20 @@ def list_interventions(
     db: Session = Depends(get_db),
     user: User = Depends(require_roles("faculty", "college_admin", "system_admin")),
 ):
-    students = {s["student_id"]: s for s in build_faculty_student_rankings(db)}
-    rows = db.query(FacultyIntervention).order_by(FacultyIntervention.created_at.desc()).all()
+    allowed_ids = get_authorized_student_ids(db, user)
+    students = {s["student_id"]: s for s in build_faculty_student_rankings(db, allowed_student_ids=allowed_ids)}
+    iv_q = db.query(FacultyIntervention).order_by(FacultyIntervention.created_at.desc())
+    if allowed_ids is not None:
+        if not allowed_ids:
+            return []
+        iv_q = iv_q.filter(FacultyIntervention.student_id.in_(allowed_ids))
+    rows = iv_q.all()
     result = []
     for iv in rows:
         stu = students.get(iv.student_id, {})
-        current_pct = stu.get("overall_percentage", iv.baseline_percentage)
+        current_pct = stu.get("overall_percentage")
+        if current_pct is None:
+            current_pct = iv.baseline_percentage
         result.append({
             "id": iv.id,
             "student_id": iv.student_id,
@@ -352,10 +455,11 @@ def create_intervention(
     student = db.query(Student).filter(Student.id == payload.student_id).one_or_none()
     if student is None:
         raise HTTPException(status_code=404, detail="Student not found")
+    ensure_staff_can_access_student(db, user, student)
 
-    rankings = build_faculty_student_rankings(db)
-    stu_row = next((s for s in rankings if s["student_id"] == payload.student_id), None)
-    baseline = float(stu_row["overall_percentage"]) if stu_row else 0.0
+    stu_rows = build_faculty_student_rankings(db, allowed_student_ids={payload.student_id})
+    stu_row = stu_rows[0] if stu_rows else None
+    baseline = float(stu_row["overall_percentage"]) if stu_row and stu_row["overall_percentage"] is not None else 0.0
 
     iv = FacultyIntervention(
         student_id=payload.student_id,
@@ -371,6 +475,7 @@ def create_intervention(
     db.add(iv)
     write_audit(db, user.id, "create_intervention", "student", f"Created {payload.playbook_type} for student {student.student_code}")
     db.commit()
+    invalidate_ranking_cache()
     db.refresh(iv)
 
     return {
@@ -393,6 +498,9 @@ def update_intervention(
     iv = db.query(FacultyIntervention).filter(FacultyIntervention.id == intervention_id).one_or_none()
     if iv is None:
         raise HTTPException(status_code=404, detail="Intervention not found")
+    stu = db.query(Student).filter(Student.id == iv.student_id).one_or_none()
+    if stu:
+        ensure_staff_can_access_student(db, user, stu)
 
     if payload.status is not None:
         if payload.status not in {"open", "in_progress", "resolved"}:
@@ -406,6 +514,7 @@ def update_intervention(
 
     write_audit(db, user.id, "update_intervention", "intervention", f"Intervention #{iv.id} -> {iv.status}")
     db.commit()
+    invalidate_ranking_cache()
     db.refresh(iv)
     return {
         "id": iv.id,

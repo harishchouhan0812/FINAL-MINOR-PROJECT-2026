@@ -4,9 +4,15 @@ from pathlib import Path
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.security import hash_password
 from app.database.session import Base, engine
 from app.models import College, Competition, Department, RewardItem, Role, User
+from app.services.enrichment import (
+    ensure_diagnostic_question_bank,
+    ensure_faculty_assignments,
+    ensure_sem4_and_previous_session_demo_data,
+)
 from app.services.importer import import_dataset
 
 STAFF = [
@@ -24,6 +30,9 @@ def ensure_roles(db: Session) -> None:
 
 
 def ensure_staff(db: Session) -> None:
+    settings = get_settings()
+    if settings.is_production and not settings.seed_demo_staff:
+        return
     for email, name, role_name, password in STAFF:
         if db.query(User).filter(User.email == email).one_or_none():
             continue
@@ -40,16 +49,14 @@ def ensure_staff(db: Session) -> None:
             )
         )
     db.commit()
-    
-    # Update existing staff users to approved status
+
     staff_roles = db.query(Role).filter(Role.name.in_(["faculty", "college_admin", "system_admin"])).all()
     staff_role_ids = [r.id for r in staff_roles]
-    
+
     for user in db.query(User).filter(User.role_id.in_(staff_role_ids)).all():
         if not user.is_approved:
             user.is_approved = True
             user.approval_status = "approved"
-    
     db.commit()
 
 
@@ -57,7 +64,20 @@ def _ensure_missing_columns() -> None:
     inspector = inspect(engine)
     migrations = {
         "student_profiles": [("rank_visibility", "BOOLEAN NOT NULL DEFAULT 0")],
-        "student_goals": [("completed_at", "DATETIME")],
+        "student_goals": [
+            ("completed_at", "DATETIME"),
+            ("subject_id", "INTEGER"),
+            ("metric_type", "VARCHAR(40)"),
+            ("baseline_value", "FLOAT"),
+            ("target_value", "FLOAT"),
+            ("target_unit", "VARCHAR(20)"),
+        ],
+        "mentor_messages": [
+            ("session_id", "VARCHAR(64)"),
+            ("modality", "VARCHAR(20) DEFAULT 'text'"),
+            ("tool_calls_json", "TEXT"),
+            ("pending_action_json", "TEXT"),
+        ],
     }
     with engine.begin() as conn:
         for table_name, columns in migrations.items():
@@ -196,4 +216,7 @@ def init_database(db: Session, dataset_dir: Path | None = None) -> dict:
         db.add(Department(id=1, college_id=1, name="Computer Science and Engineering", code="CSE"))
         db.add(Department(id=2, college_id=1, name="Information Technology", code="IT"))
         db.commit()
+    ensure_faculty_assignments(db)
+    result["enrichment"] = ensure_sem4_and_previous_session_demo_data(db)
+    result["diagnostics_added"] = ensure_diagnostic_question_bank(db)
     return result

@@ -49,6 +49,7 @@ const RISK_BADGE = {
   high: "border-orange-500/30 bg-orange-500/15 text-orange-700 dark:text-orange-300",
   moderate: "border-amber-500/30 bg-amber-500/15 text-amber-700 dark:text-amber-300",
   low: "border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+  insufficient_data: "border-slate-500/30 bg-slate-500/15 text-slate-600 dark:text-slate-300",
 };
 
 export default function FacultyDashboard() {
@@ -79,6 +80,30 @@ export default function FacultyDashboard() {
   const [ivNotes, setIvNotes] = useState("");
   const [ivPlan, setIvPlan] = useState("");
   const [submittingIv, setSubmittingIv] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  const downloadPdf = async (endpoint, fallbackName) => {
+    setDownloadingPdf(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data: rep } = await api.post(endpoint);
+      const blobRes = await api.get(rep.download_url.replace(/^\/api/, ""), { responseType: "blob" });
+      const blobUrl = URL.createObjectURL(new Blob([blobRes.data], { type: "application/pdf" }));
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = rep.file_name || fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(blobUrl);
+      setNotice(`Generated & downloaded ${rep.file_name}`);
+    } catch (err) {
+      setError(err.response?.data?.detail || "Unable to generate PDF report.");
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
 
   useEffect(() => {
     fetchAll();
@@ -259,7 +284,7 @@ export default function FacultyDashboard() {
               </span>
             </div>
             <h1 className="font-display text-3xl font-extrabold text-ink sm:text-4xl">
-              Cohort Risk &amp; Intervention Hub
+              Student Risk &amp; Intervention Hub
             </h1>
             <p className="mt-1.5 max-w-2xl text-sm text-muted">
               Real-time ML early warning, explainable risk drivers, and closed-loop intervention efficacy across {kpis.total_students || 0} students.
@@ -274,6 +299,15 @@ export default function FacultyDashboard() {
               <Activity className="h-4 w-4" />
               Interventions ({efficacy.active_count || 0} Active)
             </Link>
+            <button
+              type="button"
+              onClick={() => downloadPdf("/reports/class", "class_performance_report.pdf")}
+              disabled={downloadingPdf}
+              className="inline-flex items-center gap-2 rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-2.5 text-xs font-semibold text-teal-700 hover:bg-teal-500/20 dark:text-teal-300 disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              {downloadingPdf ? "Generating PDF…" : "Class Report (PDF)"}
+            </button>
             <button
               type="button"
               onClick={exportCsv}
@@ -365,6 +399,60 @@ export default function FacultyDashboard() {
               </BarChart>
             </ResponsiveContainer>
           </section>
+
+          {overview.subject_averages?.length > 0 && (
+            <section className="card p-6 lg:col-span-5">
+              <div className="mb-4">
+                <h2 className="font-display text-base font-bold text-ink">Subject-wise Cohort Average</h2>
+                <p className="text-xs text-muted">Identify subjects needing department-level reinforcement</p>
+              </div>
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={overview.subject_averages}>
+                  <CartesianGrid stroke="rgba(148,163,184,0.2)" strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="code" tick={{ fontSize: 10, fill: "rgb(var(--color-muted-rgb))" }} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: "rgb(var(--color-muted-rgb))" }} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Bar dataKey="average" name="Avg %" fill="#0d9488" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
+          )}
+
+          {overview.performance_distribution?.length > 0 && (
+            <section className="card p-6 lg:col-span-4">
+              <div className="mb-4">
+                <h2 className="font-display text-base font-bold text-ink">Performance Distribution</h2>
+                <p className="text-xs text-muted">Score bands across assessed students</p>
+              </div>
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={overview.performance_distribution}>
+                  <CartesianGrid stroke="rgba(148,163,184,0.2)" strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="range" tick={{ fontSize: 10, fill: "rgb(var(--color-muted-rgb))" }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "rgb(var(--color-muted-rgb))" }} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Bar dataKey="count" name="Students" fill="#6366f1" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
+          )}
+
+          {overview.attendance_distribution?.length > 0 && (
+            <section className="card p-6 lg:col-span-3">
+              <div className="mb-4">
+                <h2 className="font-display text-base font-bold text-ink">Attendance Bands</h2>
+                <p className="text-xs text-muted">75% eligibility tracking</p>
+              </div>
+              <ResponsiveContainer width="100%" height={220}>
+                <BarChart data={overview.attendance_distribution}>
+                  <CartesianGrid stroke="rgba(148,163,184,0.2)" strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="range" tick={{ fontSize: 10, fill: "rgb(var(--color-muted-rgb))" }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: "rgb(var(--color-muted-rgb))" }} />
+                  <Tooltip contentStyle={chartTooltipStyle} />
+                  <Bar dataKey="count" name="Students" fill="#f59e0b" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </section>
+          )}
         </div>
       )}
 
@@ -414,6 +502,7 @@ export default function FacultyDashboard() {
           <option value="high">High Risk Only</option>
           <option value="moderate">Moderate Only</option>
           <option value="low">Healthy Only</option>
+          <option value="insufficient_data">No Data Yet</option>
         </select>
 
         <div className="relative md:col-span-2">
@@ -487,22 +576,24 @@ export default function FacultyDashboard() {
                       <p>Semester {student.semester}</p>
                     </td>
                     <td className="px-4 py-3.5">
-                      <p className="font-mono text-sm font-bold text-ink">{(student.overall_percentage || 0).toFixed(1)}%</p>
+                      <p className="font-mono text-sm font-bold text-ink">
+                        {student.overall_percentage != null ? `${student.overall_percentage.toFixed(1)}%` : "No data"}
+                      </p>
                       <p className="text-[11px] text-muted">{student.total_points || 0} XP</p>
                     </td>
                     <td className="px-4 py-3.5">
                       <span
                         className={`font-mono text-xs font-semibold ${
-                          (student.attendance_percentage || 0) < 75 ? "text-red-600 dark:text-red-400" : "text-ink"
+                          student.attendance_percentage != null && student.attendance_percentage < 75 ? "text-red-600 dark:text-red-400" : "text-ink"
                         }`}
                       >
-                        {(student.attendance_percentage || 0).toFixed(0)}%
+                        {student.attendance_percentage != null ? `${student.attendance_percentage.toFixed(0)}%` : "—"}
                       </span>
                     </td>
                     <td className="px-4 py-3.5">
                       <div className="flex flex-col items-start gap-1">
                         <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold uppercase ${RISK_BADGE[tier] || RISK_BADGE.low}`}>
-                          {tier} · {probPct}%
+                          {tier === "insufficient_data" ? "No Data" : `${tier} · ${probPct}%`}
                         </span>
                         {student.open_interventions > 0 && (
                           <span className="font-mono text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
@@ -577,13 +668,23 @@ export default function FacultyDashboard() {
                   {selectedStudent.student_code} · {selectedStudent.department_name} · Sem {selectedStudent.semester} · Cohort Rank #{selectedStudent.rank}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedStudent(null)}
-                className="rounded-lg p-1.5 text-muted hover:bg-canvas hover:text-ink"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadPdf(`/reports/student/${selectedStudent.student_id}`, `${selectedStudent.student_code}_report.pdf`)}
+                  disabled={downloadingPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-teal-500/30 bg-teal-500/10 px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-500/20 dark:text-teal-300 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" /> PDF Report
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedStudent(null)}
+                  className="rounded-lg p-1.5 text-muted hover:bg-canvas hover:text-ink"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             {loadingTelemetry || !telemetry ? (

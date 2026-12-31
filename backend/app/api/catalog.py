@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user
 from app.database.session import get_db
-from app.models import CareerPath, Department, User
+from app.models import CareerPath, Department, Subject, User
 
 router = APIRouter(prefix="/api/catalog", tags=["catalog"])
 
@@ -24,4 +24,19 @@ def career_paths(db: Session = Depends(get_db)):
             "skills": [{"name": skill.skill_name, "importance": skill.importance} for skill in item.skills],
         }
         for item in rows
+    ]
+
+
+@router.get("/subjects")
+def subjects(db: Session = Depends(get_db)):
+    rows = db.query(Subject).order_by(Subject.code.asc()).all()
+    return [
+        {
+            "id": s.id,
+            "code": s.code,
+            "name": s.name,
+            "semester": s.semester,
+            "department_id": s.department_id,
+        }
+        for s in rows
     ]

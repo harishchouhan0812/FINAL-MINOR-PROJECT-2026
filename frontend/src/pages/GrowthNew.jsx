@@ -382,96 +382,104 @@ export default function GrowthNew() {
 
       {/* Activity Calendar */}
       <section className="card p-6 sm:p-8">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-ink">Activity Calendar</h2>
-            <p className="mt-1 text-xs text-muted">{data.note}</p>
+        {/* Header */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Calendar className="h-5 w-5 text-emerald-500" />
+            <h2 className="font-display text-lg font-bold text-ink">My Contribution Calendar</h2>
           </div>
-          <div className="flex gap-3">
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2">
-              <p className="text-[11px] font-medium text-muted">This Week</p>
-              <p className="font-display text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
-                {weeklyCount}
-              </p>
-            </div>
-            <div className="rounded-xl border border-blue-500/25 bg-blue-500/10 px-4 py-2">
-              <p className="text-[11px] font-medium text-muted">This Month</p>
-              <p className="font-display text-lg font-bold tabular-nums text-blue-600 dark:text-blue-400">
-                {monthlyCount}
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              <Activity className="h-3 w-3" /> Study: {currentStreak} days
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">
+              ★ No-Zero: {heatmap.filter(d => d.count > 0).length} days
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-500/30 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-700 dark:text-blue-300">
+              🏆 Best: {Math.max(...heatmap.map(d => d.count), 0)} days
+            </span>
           </div>
+        </div>
+
+        {/* Summary line */}
+        <div className="mb-4 flex items-center gap-6 text-sm font-medium text-ink">
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-sm bg-emerald-500" />
+            Total Study Days: <strong>{totalActiveDays}</strong>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Clock className="h-3.5 w-3.5 text-muted" />
+            Total Study Hours: <strong>{data.total_hours || `${totalActiveDays * 2}h`}</strong>
+          </span>
         </div>
 
         {heatmap.length === 0 ? (
           <EmptyState
             icon={Calendar}
             title="No activity yet"
-            description="Complete goals, take diagnostics, or log study sessions to build your history."
+            description="Log study sessions, complete goals, or take diagnostics to build your history."
           />
         ) : (
-          <div className="space-y-5">
-            {/* Last 7 Days */}
-            <div className="rounded-2xl border border-line bg-canvas/70 p-4">
-              <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">Past 7 Days</h3>
-              <div className="grid grid-cols-7 gap-2">
-                {weeklyActivity.map((day) => {
-                  const intensity = Math.min(day.count / 5, 1);
+          <>
+            {/* GitHub-style horizontal heatmap */}
+            <div className="overflow-x-auto">
+              <div className="flex gap-[3px]" style={{ minWidth: "fit-content" }}>
+                {Array.from({ length: Math.ceil(heatmap.length / 7) }).map((_, weekIdx) => {
+                  const week = heatmap.slice(weekIdx * 7, weekIdx * 7 + 7);
                   return (
-                    <div key={day.date} className="flex flex-col items-center gap-1.5">
-                      <div
-                        className={`aspect-square w-full max-w-[48px] rounded-xl transition-transform hover:scale-105 ${
-                          day.count === 0 ? "bg-slate-200 dark:bg-slate-800" : ""
-                        }`}
-                        style={{
-                          backgroundColor: day.count > 0 ? `rgba(16, 185, 129, ${0.35 + intensity * 0.65})` : undefined,
-                        }}
-                        title={`${day.date}: ${day.count} activities`}
-                      />
-                      <span className="font-mono text-[10px] text-muted">
-                        {new Date(`${day.date}T00:00:00`).toLocaleDateString("en-US", { weekday: "short" })}
-                      </span>
+                    <div key={weekIdx} className="flex flex-col gap-[3px]">
+                      {week.map((day) => {
+                        const intensity = Math.min(day.count / 5, 1);
+                        let bg = "bg-slate-200 dark:bg-slate-700";
+                        let style = {};
+                        if (day.count > 0) {
+                          bg = "";
+                          style = { backgroundColor: `rgba(16, 185, 129, ${0.3 + intensity * 0.7})` };
+                        }
+                        return (
+                          <div
+                            key={day.date}
+                            className={`h-4 w-4 rounded-[3px] transition-all hover:scale-125 hover:ring-2 hover:ring-emerald-400 hover:z-10 relative ${bg}`}
+                            style={style}
+                            title={`${day.date}: ${day.count} ${day.count === 1 ? "activity" : "activities"}`}
+                          />
+                        );
+                      })}
                     </div>
                   );
                 })}
               </div>
             </div>
 
-            {/* 120-Day Contribution Grid */}
-            <div className="rounded-2xl border border-line bg-canvas/70 p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted">120-Day Contribution Matrix</h3>
-                <span className="font-mono text-xs text-muted">{totalActiveDays} active days</span>
-              </div>
-              <div className="overflow-x-auto pb-2">
-                <div className="inline-flex gap-1.5">
-                  {Array.from({ length: Math.ceil(heatmap.length / 7) }).map((_, weekIdx) => {
-                    const week = heatmap.slice(weekIdx * 7, weekIdx * 7 + 7);
-                    return (
-                      <div key={weekIdx} className="flex flex-col gap-1.5">
-                        {week.map((day) => {
-                          const intensity = Math.min(day.count / 5, 1);
-                          return (
-                            <div
-                              key={day.date}
-                              className={`h-3 w-3 rounded-[3px] transition-all hover:ring-2 hover:ring-emerald-400 ${
-                                day.count === 0 ? "bg-slate-200 dark:bg-slate-800" : ""
-                              }`}
-                              style={{
-                                backgroundColor:
-                                  day.count > 0 ? `rgba(16, 185, 129, ${0.35 + intensity * 0.65})` : undefined,
-                              }}
-                              title={`${day.date}: ${day.count} ${day.count === 1 ? "activity" : "activities"}`}
-                            />
-                          );
-                        })}
-                      </div>
-                    );
-                  })}
-                </div>
+            {/* Footer — date label + legend */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-muted">
+                {heatmap.length > 0
+                  ? `${new Date(`${heatmap[0].date}T00:00:00`).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" })} → left to right`
+                  : ""}
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-muted">Less</span>
+                <span className="text-[11px] text-muted">|</span>
+                {[
+                  { label: "0h", bg: "bg-slate-200 dark:bg-slate-700" },
+                  { label: "<1h", style: { backgroundColor: "rgba(16,185,129,0.3)" } },
+                  { label: "1-3h", style: { backgroundColor: "rgba(16,185,129,0.55)" } },
+                  { label: "3-5h", style: { backgroundColor: "rgba(16,185,129,0.75)" } },
+                  { label: "5h+", style: { backgroundColor: "rgba(16,185,129,1)" } },
+                ].map((item) => (
+                  <span key={item.label} className="flex items-center gap-1">
+                    <span
+                      className={`inline-block h-3.5 w-3.5 rounded-[3px] ${item.bg || ""}`}
+                      style={item.style || {}}
+                    />
+                    <span className="text-[11px] text-muted">{item.label}</span>
+                  </span>
+                ))}
+                <span className="text-[11px] text-muted">More</span>
               </div>
             </div>
-          </div>
+          </>
         )}
       </section>
 

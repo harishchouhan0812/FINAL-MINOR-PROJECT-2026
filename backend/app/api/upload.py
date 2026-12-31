@@ -1,25 +1,24 @@
 """File upload endpoints for profile pictures and other assets."""
 
-import os
+import io
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from PIL import Image, ImageOps, UnidentifiedImageError
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_student
+from app.core.storage import get_storage
 from app.database.session import get_db
 from app.models import Student, StudentProfile
 
 router = APIRouter(prefix="/api/upload", tags=["upload"])
 
-# Create uploads directory if it doesn't exist
-UPLOAD_DIR = Path(__file__).resolve().parents[2] / "uploads" / "profile_pictures"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-# Allowed image extensions
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
+MAX_DIMENSION = 1024
+Image.MAX_IMAGE_PIXELS = 25_000_000  # guard against decompression bombs
 
 
 @router.post("/profile-picture")
@@ -28,40 +27,45 @@ async def upload_profile_picture(
     student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    """Upload a profile picture for the current student"""
-    
-    # Validate file extension
+    """Upload a validated, sanitized (EXIF-stripped & re-encoded) profile picture."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Missing filename")
+
     file_ext = Path(file.filename).suffix.lower()
     if file_ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid file type. Allowed: {', '.join(ALLOWED_EXTENSIONS)}"
+            detail=f"Invalid file type. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
-    
-    # Read file content and check size
+
     content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
     if len(content) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=400,
-            detail=f"File too large. Maximum size: {MAX_FILE_SIZE / (1024*1024):.1f}MB"
+            detail=f"File too large. Maximum size: {MAX_FILE_SIZE / (1024 * 1024):.1f}MB",
         )
-    
-    # Generate unique filename
-    unique_filename = f"{student.id}_{uuid.uuid4().hex[:8]}{file_ext}"
-    file_path = UPLOAD_DIR / unique_filename
-    
-    # Delete old profile picture if exists
+
+    # Re-encode through Pillow to verify image integrity and strip EXIF/GPS/polyglot payloads
+    try:
+        with Image.open(io.BytesIO(content)) as img:
+            img = ImageOps.exif_transpose(img)
+            img = img.convert("RGB") if img.mode not in {"RGB", "RGBA"} else img
+            img.thumbnail((MAX_DIMENSION, MAX_DIMENSION))
+            buf = io.BytesIO()
+            img.save(buf, format="WEBP", quality=85, method=4)
+            clean_bytes = buf.getvalue()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise HTTPException(status_code=400, detail="Uploaded file is not a valid or safe image")
+
+    storage = get_storage()
     if student.profile and student.profile.profile_picture_url:
-        old_filename = student.profile.profile_picture_url.split("/")[-1]
-        old_path = UPLOAD_DIR / old_filename
-        if old_path.exists():
-            old_path.unlink()
-    
-    # Save new file
-    with open(file_path, "wb") as f:
-        f.write(content)
-    
-    # Update database
+        storage.delete_profile_picture(student.profile.profile_picture_url)
+
+    unique_filename = f"{student.id}_{uuid.uuid4().hex[:10]}.webp"
+    profile_url = storage.save_profile_picture(unique_filename, clean_bytes, content_type="image/webp")
+
     if not student.profile:
         profile = StudentProfile(student_id=student.id)
         db.add(profile)
@@ -69,14 +73,13 @@ async def upload_profile_picture(
     else:
         profile = student.profile
 
-    profile_url = f"/uploads/profile_pictures/{unique_filename}"
     profile.profile_picture_url = profile_url
     db.commit()
-    
+
     return {
         "success": True,
         "profile_picture_url": profile_url,
-        "message": "Profile picture uploaded successfully"
+        "message": "Profile picture uploaded successfully",
     }
 
 
@@ -85,22 +88,12 @@ def delete_profile_picture(
     student: Student = Depends(get_current_student),
     db: Session = Depends(get_db),
 ):
-    """Delete the current student's profile picture"""
-    
+    """Delete the current student's profile picture."""
     if not student.profile or not student.profile.profile_picture_url:
         raise HTTPException(status_code=404, detail="No profile picture found")
-    
-    # Delete file from disk
-    filename = student.profile.profile_picture_url.split("/")[-1]
-    file_path = UPLOAD_DIR / filename
-    if file_path.exists():
-        file_path.unlink()
-    
-    # Update database
+
+    get_storage().delete_profile_picture(student.profile.profile_picture_url)
     student.profile.profile_picture_url = None
     db.commit()
-    
-    return {
-        "success": True,
-        "message": "Profile picture deleted successfully"
-    }
+
+    return {"success": True, "message": "Profile picture deleted successfully"}

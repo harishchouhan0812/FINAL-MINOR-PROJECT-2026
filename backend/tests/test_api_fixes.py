@@ -12,6 +12,7 @@ from app.models import (
     College,
     Department,
     DiagnosticQuestion,
+    FacultyAssignment,
     Role,
     Student,
     StudentProfile,
@@ -93,6 +94,7 @@ def _setup_test_client(tmp_path):
         db.flush()
 
         db.add(StudentProfile(student_id=student.id, rank_visibility=False))
+        db.add(FacultyAssignment(faculty_user_id=faculty_user.id, department_id=dept.id))
 
         subj = Subject(department_id=dept.id, code="CS501", name="Algorithms", semester=5)
         db.add(subj)

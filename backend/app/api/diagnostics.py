@@ -22,7 +22,10 @@ router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
 
 @router.get("/subjects")
 def subjects(db: Session = Depends(get_db), student: Student = Depends(get_current_student)):
-    rows = db.query(Subject).all()
+    # Return student's department subjects first (fallback to all if none configured)
+    rows = db.query(Subject).filter(Subject.department_id == student.department_id).all()
+    if not rows:
+        rows = db.query(Subject).all()
     return [{"id": item.id, "code": item.code, "name": item.name, "semester": item.semester} for item in rows]
 
 
@@ -49,9 +52,14 @@ def start_quiz(payload: DiagnosticStartRequest, student: Student = Depends(get_c
     db.add(attempt)
     db.commit()
     db.refresh(attempt)
+    has_placeholder = any(item.is_placeholder for item in questions)
     return {
         "attempt_id": attempt.id,
-        "placeholder_notice": "These questions are synthetic placeholders until faculty-reviewed items are added.",
+        "placeholder_notice": (
+            "Some items are synthetic placeholders until faculty-reviewed items are added."
+            if has_placeholder
+            else None
+        ),
         "questions": [
             {
                 "id": item.id,
@@ -78,14 +86,25 @@ def submit_quiz(payload: DiagnosticSubmitRequest, student: Student = Depends(get
         raise HTTPException(status_code=404, detail="Attempt not found")
     if attempt.submitted_at is not None:
         raise HTTPException(status_code=400, detail="Attempt already submitted")
-    questions = {item.id: item for item in db.query(DiagnosticQuestion).filter(DiagnosticQuestion.id.in_(payload.answers.keys())).all()}
+
+    # Scope valid questions strictly to this attempt's subject/topic
+    q_query = db.query(DiagnosticQuestion).filter(DiagnosticQuestion.subject_id == attempt.subject_id)
+    if attempt.topic_id:
+        q_query = q_query.filter(DiagnosticQuestion.topic_id == attempt.topic_id)
+    attempt_questions = {item.id: item for item in q_query.all()}
+    if not attempt_questions:
+        raise HTTPException(status_code=400, detail="No valid questions found for this attempt")
+
     correct = 0
     details = []
-    for question_id, selected in payload.answers.items():
-        question = questions.get(int(question_id))
+    for raw_qid, selected in payload.answers.items():
+        qid = int(raw_qid)
+        question = attempt_questions.get(qid)
         if question is None:
             continue
         chosen = selected.strip().upper()
+        if chosen not in {"A", "B", "C", "D"}:
+            continue
         is_correct = chosen == question.correct_option
         correct += int(is_correct)
         db.add(
@@ -96,8 +115,10 @@ def submit_quiz(payload: DiagnosticSubmitRequest, student: Student = Depends(get
                 is_correct=is_correct,
             )
         )
-        details.append({"question_id": question.id, "correct": is_correct})
-    total = max(len(details), 1)
+        details.append({"question_id": question.id, "correct": is_correct, "correct_option": question.correct_option})
+
+    # Score against the full question set of the attempt so unanswered items aren't skipped
+    total = len(attempt_questions)
     score = round((correct / total) * 100, 1)
     attempt.submitted_at = datetime.now(timezone.utc)
     attempt.score_percent = score
@@ -111,12 +132,14 @@ def submit_quiz(payload: DiagnosticSubmitRequest, student: Student = Depends(get
                 scored_at=date.today(),
             )
         )
+    subj = db.query(Subject).filter(Subject.id == attempt.subject_id).one_or_none()
     db.add(
         LearningActivity(
             student_id=student.id,
             activity_type="diagnostic",
-            title="Completed a diagnostic assessment",
+            title=f"Diagnostic quiz: {subj.name if subj else 'Subject'} ({score}%)",
             occurred_on=date.today(),
+            extra_metadata=f"attempt:{attempt.id}",
         )
     )
     db.commit()
@@ -130,9 +153,12 @@ def submit_quiz(payload: DiagnosticSubmitRequest, student: Student = Depends(get
         "score_percent": score,
         "correct": correct,
         "total": total,
+        "answered": len(details),
         "details": details,
         "recommendation": recommendation,
-        "placeholder_notice": "Results are based on placeholder items and should not be treated as a formal academic grade.",
+        "placeholder_notice": (
+            "Diagnostic scores help identify practice areas and are not formal academic grades."
+        ),
     }
 
 
@@ -144,11 +170,15 @@ def results(student: Student = Depends(get_current_student), db: Session = Depen
         .order_by(DiagnosticAttempt.submitted_at.desc())
         .all()
     )
+    subjects_map = {s.id: s.name for s in db.query(Subject).all()}
+    topics_map = {t.id: t.name for t in db.query(Topic).all()}
     return [
         {
             "id": item.id,
             "subject_id": item.subject_id,
+            "subject_name": subjects_map.get(item.subject_id, "Subject"),
             "topic_id": item.topic_id,
+            "topic_name": topics_map.get(item.topic_id, "All Topics") if item.topic_id else "All Topics",
             "score_percent": item.score_percent,
             "submitted_at": item.submitted_at.isoformat() if item.submitted_at else None,
         }

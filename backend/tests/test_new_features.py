@@ -13,6 +13,7 @@ from app.models import (
     College,
     Competition,
     Department,
+    FacultyAssignment,
     LearningActivity,
     RewardItem,
     Role,
@@ -95,6 +96,7 @@ def _setup_client(tmp_path):
 
         db.add(StudentProfile(student_id=stu.id, career_path_id=cp.id, bio="PRIVATE_BIO_SECRET"))
         db.add(StudentProfile(student_id=peer.id, career_path_id=cp.id, rank_visibility=True))
+        db.add(FacultyAssignment(faculty_user_id=u_fac.id, department_id=dept.id))
 
         subj = Subject(department_id=dept.id, code="CS401", name="Data Structures", semester=4)
         db.add(subj)

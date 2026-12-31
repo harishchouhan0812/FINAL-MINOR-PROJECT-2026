@@ -1,11 +1,14 @@
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
+import threading
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
-from app.api.ranking import calculate_student_points
+from app.api.ranking import _points_formula, calculate_student_points, invalidate_ranking_cache
+from app.core.constants import compute_level
 from app.core.deps import get_current_student
 from app.database.session import get_db
 from app.models import (
@@ -22,6 +25,18 @@ from app.models import (
 from app.services.academic import load_assessment_records
 
 router = APIRouter(prefix="/api/competitions", tags=["competitions"])
+
+_redeem_locks_guard = threading.Lock()
+_redeem_locks: dict[int, threading.Lock] = {}
+
+
+def _get_student_redeem_lock(student_id: int) -> threading.Lock:
+    with _redeem_locks_guard:
+        lock = _redeem_locks.get(student_id)
+        if lock is None:
+            lock = threading.Lock()
+            _redeem_locks[student_id] = lock
+        return lock
 
 BADGE_CATALOG = [
     {"code": "first_step", "title": "First Telemetry Log", "description": "Log your first learning activity", "tier": "bronze", "category": "Consistency", "metric": "activities", "target": 1},
@@ -96,7 +111,7 @@ def _student_metrics(db: Session, student: Student) -> dict:
         "available_xp": max(0, total_xp - int(spent_xp)),
         "overall": overall,
         "streak": streak,
-        "level": (total_xp // 150) + 1,
+        "level": compute_level(total_xp),
     }
 
 
@@ -314,6 +329,7 @@ def claim_competition(
         )
 
     db.commit()
+    invalidate_ranking_cache()
     return {"claimed": True, "reward_xp": comp.reward_xp, "badge_code": comp.badge_code}
 
 
@@ -328,16 +344,62 @@ def competition_leaderboard(
         raise HTTPException(status_code=404, detail="Competition not found")
 
     participants = (
-        db.query(CompetitionParticipant, Student)
-        .join(Student, Student.id == CompetitionParticipant.student_id)
+        db.query(Student)
+        .options(joinedload(Student.user), joinedload(Student.profile))
+        .join(CompetitionParticipant, CompetitionParticipant.student_id == Student.id)
         .filter(CompetitionParticipant.competition_id == competition_id)
+        .all()
+    )
+    if not participants:
+        return {"competition": comp.title, "target_value": comp.target_value, "entries": []}
+
+    p_ids = [s.id for s in participants]
+    act_map = dict(
+        db.query(LearningActivity.student_id, func.count(LearningActivity.id))
+        .filter(LearningActivity.student_id.in_(p_ids))
+        .group_by(LearningActivity.student_id)
+        .all()
+    )
+    diag_map = dict(
+        db.query(DiagnosticAttempt.student_id, func.count(DiagnosticAttempt.id))
+        .filter(DiagnosticAttempt.student_id.in_(p_ids), DiagnosticAttempt.submitted_at.is_not(None))
+        .group_by(DiagnosticAttempt.student_id)
+        .all()
+    )
+    goal_rows = (
+        db.query(StudentGoal.student_id, StudentGoal.status, func.count(StudentGoal.id))
+        .filter(StudentGoal.student_id.in_(p_ids))
+        .group_by(StudentGoal.student_id, StudentGoal.status)
+        .all()
+    )
+    comp_goals: dict[int, int] = defaultdict(int)
+    active_goals: dict[int, int] = defaultdict(int)
+    for sid, st, cnt in goal_rows:
+        if st == "completed":
+            comp_goals[sid] = cnt
+        elif st == "active":
+            active_goals[sid] = cnt
+
+    bonus_map = dict(
+        db.query(CompetitionParticipant.student_id, func.coalesce(func.sum(Competition.reward_xp), 0))
+        .join(Competition, Competition.id == CompetitionParticipant.competition_id)
+        .filter(CompetitionParticipant.student_id.in_(p_ids), CompetitionParticipant.claimed.is_(True))
+        .group_by(CompetitionParticipant.student_id)
         .all()
     )
 
     rows = []
-    for _, stu in participants:
-        m = _student_metrics(db, stu)
-        val = int(m.get(comp.metric_type, 0))
+    for stu in participants:
+        ac = int(act_map.get(stu.id, 0))
+        cg = int(comp_goals.get(stu.id, 0))
+        ag = int(active_goals.get(stu.id, 0))
+        metric_vals = {
+            "activities": ac,
+            "diagnostics": int(diag_map.get(stu.id, 0)),
+            "goals": cg,
+            "xp": _points_formula(ac, cg, ag) + int(bonus_map.get(stu.id, 0)),
+        }
+        val = int(metric_vals.get(comp.metric_type, 0))
         is_public = bool(stu.profile and stu.profile.rank_visibility)
         display_name = "You" if stu.id == student.id else (stu.user.full_name if is_public and stu.user else f"Scholar #{stu.student_code}")
         rows.append({
@@ -364,21 +426,28 @@ def redeem_reward(
     if item is None:
         raise HTTPException(status_code=404, detail="Reward item not found")
 
-    metrics = _student_metrics(db, student)
-    if metrics["available_xp"] < item.cost_xp:
-        raise HTTPException(status_code=400, detail="Insufficient XP balance for this reward")
+    # Prevent XP double-spend race conditions (row lock on Postgres + per-student mutex for SQLite/threads)
+    lock = _get_student_redeem_lock(student.id)
+    with lock:
+        dialect = db.get_bind().dialect.name if db.get_bind() is not None else "sqlite"
+        if dialect == "postgresql":
+            db.query(Student.id).filter(Student.id == student.id).with_for_update().one()
 
-    code = f"SOS-{uuid.uuid4().hex[:6].upper()}"
-    redemption = RewardRedemption(
-        student_id=student.id,
-        reward_id=item.id,
-        cost_xp=item.cost_xp,
-        voucher_code=code,
-        status="unlocked",
-    )
-    db.add(redemption)
-    db.commit()
-    db.refresh(redemption)
+        metrics = _student_metrics(db, student)
+        if metrics["available_xp"] < item.cost_xp:
+            raise HTTPException(status_code=400, detail="Insufficient XP balance for this reward")
+
+        code = f"SOS-{uuid.uuid4().hex[:6].upper()}"
+        redemption = RewardRedemption(
+            student_id=student.id,
+            reward_id=item.id,
+            cost_xp=item.cost_xp,
+            voucher_code=code,
+            status="unlocked",
+        )
+        db.add(redemption)
+        db.commit()
+        db.refresh(redemption)
 
     return {
         "redeemed": True,

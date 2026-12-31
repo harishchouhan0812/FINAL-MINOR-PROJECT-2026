@@ -29,6 +29,11 @@ class GoalCreateRequest(BaseModel):
     description: str | None = None
     deadline: str | None = None
     insight_id: int | None = None
+    subject_id: int | None = None
+    metric_type: str | None = None
+    baseline_value: float | None = None
+    target_value: float | None = None
+    target_unit: str | None = None
     tasks: list[str] = []
 
 
@@ -37,6 +42,7 @@ class GoalUpdateRequest(BaseModel):
     description: str | None = None
     status: str | None = None
     deadline: str | None = None
+    target_value: float | None = None
 
 
 class MentorChatRequest(BaseModel):
@@ -53,9 +59,14 @@ class DiagnosticSubmitRequest(BaseModel):
     answers: dict[int, str]
 
 
+class SkillItem(BaseModel):
+    skill_name: str = Field(min_length=1, max_length=120)
+    self_level: int = Field(default=1, ge=1, le=5)
+
+
 class ProfileUpdateRequest(BaseModel):
-    bio: str | None = None
-    personal_goals_text: str | None = None
+    bio: str | None = Field(default=None, max_length=1000)
+    personal_goals_text: str | None = Field(default=None, max_length=2000)
     career_path_id: int | None = None
-    semester: int | None = None
-    skills: list[dict] | None = None
+    semester: int | None = Field(default=None, ge=1, le=8)
+    skills: list[SkillItem] | None = None

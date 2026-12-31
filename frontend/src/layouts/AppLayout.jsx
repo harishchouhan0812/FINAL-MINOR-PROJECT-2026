@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpenCheck,
   Brain,
+  FileText,
   LayoutDashboard,
   LineChart,
   LogOut,
@@ -33,7 +34,8 @@ const studentLinks = [
   { to: "/app/growth", label: "Growth", icon: LineChart },
   { to: "/app/competitions", label: "Arenas & Rewards", icon: Trophy },
   { to: "/app/simulator", label: "Digital Twin", icon: Sliders },
-  { to: "/app/mentor", label: "AI Mentor", icon: MessageSquare },
+  { to: "/app/mentor", label: "AI Agent & Voice", icon: MessageSquare },
+  { to: "/app/reports", label: "Report Center", icon: FileText },
   { to: "/app/profile", label: "Profile", icon: UserRound },
 ];
 
@@ -41,12 +43,14 @@ const facultyLinks = [
   { to: "/app/faculty", label: "Cohort Risk Hub", icon: Users, end: true },
   { to: "/app/faculty/interventions", label: "Interventions", icon: Activity },
   { to: "/app/institution", label: "Cohort Analytics", icon: LayoutDashboard },
+  { to: "/app/reports", label: "Report Center", icon: FileText },
 ];
 
 const adminLinks = [
   { to: "/app/faculty", label: "Cohort Risk Hub", icon: Users, end: true },
   { to: "/app/faculty/interventions", label: "Interventions", icon: Activity },
   { to: "/app/institution", label: "Cohort Analytics", icon: LayoutDashboard },
+  { to: "/app/reports", label: "Report Center", icon: FileText },
   { to: "/app/users", label: "User Accounts", icon: UserCheck },
   { to: "/app/admin", label: "Import Dataset", icon: Upload },
 ];
@@ -55,6 +59,7 @@ const systemLinks = [
   { to: "/app/faculty", label: "Cohort Risk Hub", icon: Users, end: true },
   { to: "/app/faculty/interventions", label: "Interventions", icon: Activity },
   { to: "/app/institution", label: "Cohort Analytics", icon: LayoutDashboard },
+  { to: "/app/reports", label: "Report Center", icon: FileText },
   { to: "/app/users", label: "User Accounts", icon: UserCheck },
   { to: "/app/admin", label: "System Admin", icon: Settings },
 ];

@@ -214,9 +214,14 @@ class StudentGoal(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
     insight_id: Mapped[int | None] = mapped_column(ForeignKey("detected_insights.id"))
+    subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id"), index=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(30), default="active")
+    metric_type: Mapped[str | None] = mapped_column(String(40))
+    baseline_value: Mapped[float | None] = mapped_column(Float)
+    target_value: Mapped[float | None] = mapped_column(Float)
+    target_unit: Mapped[str | None] = mapped_column(String(20))
     deadline: Mapped[date | None] = mapped_column(Date)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -314,8 +319,12 @@ class MentorMessage(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    session_id: Mapped[str | None] = mapped_column(String(64), index=True)
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    modality: Mapped[str | None] = mapped_column(String(20), default="text")
+    tool_calls_json: Mapped[str | None] = mapped_column(Text)
+    pending_action_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -437,3 +446,97 @@ class StudentBadge(Base):
     title: Mapped[str] = mapped_column(String(120), nullable=False)
     tier: Mapped[str] = mapped_column(String(30), default="silver", nullable=False)
     earned_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class FacultyProfile(Base):
+    __tablename__ = "faculty_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, nullable=False, index=True)
+    college_id: Mapped[int] = mapped_column(ForeignKey("colleges.id"), nullable=False)
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), index=True)
+    employee_code: Mapped[str | None] = mapped_column(String(40), unique=True)
+    designation: Mapped[str] = mapped_column(String(120), default="Assistant Professor")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class FacultyAssignment(Base):
+    __tablename__ = "faculty_assignments"
+    __table_args__ = (
+        UniqueConstraint("faculty_user_id", "department_id", "subject_id", "semester", "academic_session"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    faculty_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    department_id: Mapped[int] = mapped_column(ForeignKey("departments.id"), nullable=False, index=True)
+    subject_id: Mapped[int | None] = mapped_column(ForeignKey("subjects.id"), index=True)
+    semester: Mapped[int | None] = mapped_column(Integer)
+    academic_session: Mapped[str | None] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class GeneratedReport(Base):
+    __tablename__ = "generated_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    report_type: Mapped[str] = mapped_column(String(40), nullable=False, index=True)  # student_performance | class_performance
+    title: Mapped[str] = mapped_column(String(220), nullable=False)
+    student_id: Mapped[int | None] = mapped_column(ForeignKey("students.id"), index=True)
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), index=True)
+    created_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    file_name: Mapped[str] = mapped_column(String(220), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    metadata_json: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class StudentPerformanceSnapshot(Base):
+    __tablename__ = "student_performance_snapshots"
+    __table_args__ = (UniqueConstraint("student_id", "academic_session"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    academic_session: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    overall_score: Mapped[float | None] = mapped_column(Float)
+    consistency_index: Mapped[float | None] = mapped_column(Float)
+    attendance_percent: Mapped[float | None] = mapped_column(Float)
+    risk_tier: Mapped[str] = mapped_column(String(30), default="insufficient_data")
+    risk_probability: Mapped[float | None] = mapped_column(Float)
+    cluster_label: Mapped[str | None] = mapped_column(String(60))
+    computed_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime)
+    revoked_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class PendingAgentAction(Base):
+    __tablename__ = "pending_agent_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    proposal_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("students.id"), nullable=False, index=True)
+    action_type: Mapped[str] = mapped_column(String(60), nullable=False)
+    params_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)  # pending|executed|cancelled
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
